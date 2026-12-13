@@ -613,8 +613,27 @@ def vectric_versions():
     return found
 
 
+PUBLIC_GADGETS = Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Documents" / "Vectric Files" / "Gadgets"
+
+
+def gadget_dirs():
+    """Folders VCarve scans for user gadgets: Public Documents\\Vectric Files\\Gadgets\\<Product> <Version>.
+
+    The ProgramData ...\\Gadgets folder only holds the gadgets Vectric ships;
+    gadgets copied there do not appear in the menu.
+    """
+    dirs = []
+    for ver in vectric_versions():
+        dirs.append(PUBLIC_GADGETS / f"{ver.parent.name} {ver.name}")
+    if PUBLIC_GADGETS.is_dir():
+        for d in PUBLIC_GADGETS.iterdir():
+            if d.is_dir() and d not in dirs:
+                dirs.append(d)
+    return dirs
+
+
 def gadget_installed():
-    return any((v / "Gadgets" / "Claude_Bridge" / "Claude_Bridge.lua").exists() for v in vectric_versions())
+    return any((d / "Claude_Bridge" / "Claude_Bridge.lua").exists() for d in gadget_dirs())
 
 
 def t_list_posts(a):
@@ -636,12 +655,12 @@ def t_list_posts(a):
 
 
 def t_install_gadget(a):
-    versions = vectric_versions()
-    if not versions:
-        raise ToolError(f"No Vectric install found under {VECTRIC_DATA_ROOTS}")
+    dirs = gadget_dirs()
+    if not dirs:
+        raise ToolError(f"No Vectric install found under {VECTRIC_DATA_ROOTS} or {PUBLIC_GADGETS}")
     done = []
-    for ver in versions:
-        dest = ver / "Gadgets" / "Claude_Bridge"
+    for gdir in dirs:
+        dest = gdir / "Claude_Bridge"
         dest.mkdir(parents=True, exist_ok=True)
         for f in GADGET_SRC.iterdir():
             shutil.copy2(f, dest / f.name)

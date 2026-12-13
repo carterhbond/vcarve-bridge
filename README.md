@@ -23,11 +23,11 @@ Requirements: Windows, VCarve Pro (tested against 10.5's API), Python 3.9+ on `P
 
 1. In Claude Code:
    ```
-   /plugin marketplace add <this repo URL or local path>
+   /plugin marketplace add carterhbond/vcarve-bridge
    /plugin install vcarve-bridge@vcarve-bridge
    ```
 2. Install the gadget: ask Claude to run `vcarve_install_gadget`, or copy `gadget/Claude_Bridge` into
-   `C:\ProgramData\Vectric\VCarve Pro\V10.5\Gadgets\`.
+   `C:\Users\Public\Documents\Vectric Files\Gadgets\VCarve Pro V10.5\` (not the ProgramData Gadgets folder, which only holds the gadgets Vectric ships).
 3. In VCarve: **Gadgets > Update Gadgets Menu** (or restart). Optionally give *Claude Bridge* a keyboard shortcut.
 
 ## Use
