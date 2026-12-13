@@ -1,0 +1,11 @@
+{
+  "name": "vcarve-bridge",
+  "owner": { "name": "vcarve-bridge" },
+  "plugins": [
+    {
+      "name": "vcarve-bridge",
+      "source": "./",
+      "description": "Design Vectric VCarve Pro jobs from Claude; a one-click gadget builds them in VCarve."
+    }
+  ]
+}

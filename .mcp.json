@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "vcarve": {
+      "command": "python",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server/vcarve_mcp.py"]
+    }
+  }
+}
