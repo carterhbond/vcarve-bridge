@@ -4,6 +4,7 @@ Run:  python tests/test_herb_stripper.py [bridge_dir]
 Uses a temp bridge dir unless one is given.
 """
 import json
+import re
 import os
 import subprocess
 import sys
@@ -71,3 +72,25 @@ print("\n".join(spec.splitlines()[:30]))
 proc.stdin.close()
 proc.wait(timeout=5)
 print("OK, bridge dir:", bridge)
+
+# ---- live mode: every edit republishes job.lua with a new revision
+proc = subprocess.Popen([sys.executable, str(ROOT / "server" / "vcarve_mcp.py")], stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, text=True, env=env)
+rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+out = call("vcarve_live_mode", enabled=True)
+print(out)
+assert "Live: pushed revision" in out
+rev = lambda: int(re.search(r"revision = (\d+)", (Path(bridge) / "job.lua").read_text()).group(1))
+r0 = rev()
+out = call("vcarve_move_item", layer="Holes", dx=0.05, dy=0)
+assert "pushed revision" in out and rev() == r0 + 1, out
+out = call("vcarve_update_toolpath", index=1, tabs={"count": 6})
+assert "pushed revision" in out and rev() == r0 + 2 and "count = 6" in (Path(bridge) / "job.lua").read_text(), out
+out = call("vcarve_add_circle", layer="Holes", cx=7.9, cy=1.75, diameter=0.1)   # smaller than the 1/8 tool
+assert "NOT pushed" in out and rev() == r0 + 2, out
+call("vcarve_remove_item", kind="vector", index=10)
+assert rev() == r0 + 4
+print(call("vcarve_live_mode", enabled=False))
+proc.stdin.close()
+proc.wait(timeout=5)
+print("LIVE OK")

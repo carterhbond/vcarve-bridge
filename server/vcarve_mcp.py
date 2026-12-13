@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 
 SERVER_NAME = "vcarve"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 PROTOCOL_VERSION = "2025-06-18"
 
 BRIDGE_DIR = Path(os.environ.get("VCARVE_BRIDGE_DIR") or (Path.home() / "Documents" / "VCarve Claude Bridge"))
@@ -72,7 +72,41 @@ def load_draft():
 
 def save_draft(d):
     BRIDGE_DIR.mkdir(parents=True, exist_ok=True)
+    d["revision"] = int(d.get("revision", 0)) + 1
     DRAFT_FILE.write_text(json.dumps(d, indent=2), encoding="utf-8")
+
+
+LIVE_FILE = BRIDGE_DIR / "live.json"
+
+
+def live_enabled():
+    try:
+        return bool(json.loads(LIVE_FILE.read_text(encoding="utf-8")).get("enabled"))
+    except Exception:
+        return False
+
+
+def write_spec(d):
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    spec = build_spec(d)
+    tmp = SPEC_FILE.with_suffix(".tmp")
+    tmp.write_text("-- written by the vcarve MCP server\nreturn " + lua_value(spec) + "\n", encoding="utf-8")
+    os.replace(tmp, SPEC_FILE)   # atomic: VCarve never reads a half-written file
+
+
+def live_publish():
+    """In live mode, push the current draft to VCarve if it is valid."""
+    d = load_draft()
+    if not d:
+        return ""
+    errors, warnings = validate(d)
+    if errors:
+        return "\nLive: NOT pushed to VCarve (fix first):\n- " + "\n- ".join(errors)
+    write_spec(d)
+    msg = f"\nLive: pushed revision {d['revision']} to VCarve."
+    if warnings:
+        msg += "\nWarnings:\n- " + "\n- ".join(warnings)
+    return msg
 
 
 def require_draft():
@@ -302,6 +336,7 @@ def validate(d):
 def build_spec(d):
     spec = {
         "id": d["id"],
+        "revision": d.get("revision", 1),
         "job": d["job"],
         "machine": d.get("machine", {}),
         "vectors": d["vectors"],
@@ -520,6 +555,53 @@ def t_remove(a):
     return f"Removed {kind} #{idx}: {json.dumps(removed)[:200]}"
 
 
+def t_move_item(a):
+    d = require_draft()
+    dx, dy = float(a.get("dx", 0)), float(a.get("dy", 0))
+    idxs = a.get("indices")
+    if idxs is None and "layer" in a:
+        idxs = [i for i, v in enumerate(d["vectors"]) if v["layer"] == a["layer"]]
+    if not idxs:
+        raise ToolError("Give indices or layer")
+    for i in idxs:
+        v = d["vectors"][int(i)]
+        if v["type"] == "circle":
+            v["cx"] += dx
+            v["cy"] += dy
+        else:
+            v["points"] = [[p[0] + dx, p[1] + dy] + list(p[2:]) for p in v["points"]]
+    save_draft(d)
+    return f"Moved {len(idxs)} vector(s) by ({dx:g}, {dy:g})."
+
+
+def t_update_toolpath(a):
+    d = require_draft()
+    i = int(a["index"])
+    if not 0 <= i < len(d["toolpaths"]):
+        raise ToolError(f"No toolpath #{i}")
+    tp = d["toolpaths"][i]
+    units = d["job"]["units"]
+    for k in ("name", "layer", "side", "direction", "strategy"):
+        if k in a:
+            tp[k] = a[k]
+    for k in ("cut_depth", "start_depth", "allowance", "raster_angle", "ramp", "peck"):
+        if k in a:
+            tp[k] = float(a[k])
+    if "tool" in a:
+        tp["tool"] = resolve_tool(a["tool"], units)
+    if "tabs" in a:
+        if a["tabs"]:
+            t = dict(tp.get("tabs") or {"count": 4, "length": 0.25 if units == "inches" else 6, "thickness": 0.1 if units == "inches" else 2.5, "triangular": False})
+            t.update(a["tabs"])
+            tp["tabs"] = t
+        else:
+            tp.pop("tabs", None)
+    if "order" in a:
+        d["toolpaths"].insert(int(a["order"]), d["toolpaths"].pop(i))
+    save_draft(d)
+    return f"Updated toolpath '{tp['name']}': {json.dumps({k: v for k, v in tp.items() if k != 'tool'})}"
+
+
 def t_set_output(a):
     d = require_draft()
     o = d["output"]
@@ -570,10 +652,8 @@ def t_queue_job(a):
         raise ToolError("Fix these first (or pass force=true):\n- " + "\n- ".join(errors))
     if not d["toolpaths"]:
         warnings.append("No toolpaths: the gadget will only draw vectors.")
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    spec = build_spec(d)
-    SPEC_FILE.write_text("-- written by the vcarve MCP server\nreturn " + lua_value(spec) + "\n", encoding="utf-8")
-    if REPORT_FILE.exists():
+    write_spec(d)
+    if REPORT_FILE.exists() and not live_enabled():
         REPORT_FILE.replace(BRIDGE_DIR / "report_previous.txt")
     msg = [f"Queued job '{d['job']['name']}' -> {SPEC_FILE}",
            "In VCarve: Gadgets > Claude Bridge (one click). It builds the job, toolpaths and saves:",
@@ -633,7 +713,7 @@ def gadget_dirs():
 
 
 def gadget_installed():
-    return any((d / "Claude_Bridge" / "Claude_Bridge.lua").exists() for d in gadget_dirs())
+    return any((d / "Claude_Bridge" / "ClaudeCore.lua.shared").exists() for d in gadget_dirs())
 
 
 def t_list_posts(a):
@@ -662,12 +742,33 @@ def t_install_gadget(a):
     for gdir in dirs:
         dest = gdir / "Claude_Bridge"
         dest.mkdir(parents=True, exist_ok=True)
+        wanted = {f.name for f in GADGET_SRC.iterdir()}
+        for old in dest.iterdir():
+            if old.is_file() and old.name not in wanted:
+                old.unlink()
         for f in GADGET_SRC.iterdir():
             shutil.copy2(f, dest / f.name)
         done.append(str(dest))
     BRIDGE_DIR.mkdir(parents=True, exist_ok=True)
     return ("Installed Claude Bridge gadget to:\n  " + "\n  ".join(done) +
-            "\nIn VCarve use Gadgets > Update Gadgets Menu (or restart VCarve) to see it.")
+            "\nIn VCarve use Gadgets > Update Gadgets Menu (or restart VCarve). The menu has Claude Bridge > "
+            "Claude Bridge (build the queued job once) and Claude Live (live editing).")
+
+
+def t_live_mode(a):
+    on = bool(a.get("enabled", True))
+    BRIDGE_DIR.mkdir(parents=True, exist_ok=True)
+    LIVE_FILE.write_text(json.dumps({"enabled": on}), encoding="utf-8")
+    if not on:
+        return "Live mode off. Use vcarve_queue_job to hand a design to the one-shot Claude Bridge gadget."
+    msg = ["Live mode on. Every edit now pushes a new revision to VCarve.",
+           "User: in VCarve run Gadgets > Claude Bridge > Claude Live and leave the window open.",
+           "Read build results with vcarve_get_report after each change."]
+    if load_draft():
+        msg.append(live_publish().strip())
+    if not gadget_installed():
+        msg.append("NOTE: gadget not installed; call vcarve_install_gadget.")
+    return "\n".join(msg)
 
 
 def t_list_tools(a):
@@ -722,6 +823,17 @@ TOOLS = [
     ("vcarve_remove_item", t_remove, "Remove a vector, toolpath or DXF import by index (see vcarve_get_project).", {
         "kind": {"type": "string", "enum": ["vector", "toolpath", "dxf"]}, "index": {"type": "integer"},
     }, ["kind", "index"]),
+    ("vcarve_move_item", t_move_item, "Move vectors by (dx, dy): pick them by indices or by layer.", {
+        "indices": {"type": "array", "items": {"type": "integer"}}, "layer": {"type": "string"},
+        "dx": {"type": "number"}, "dy": {"type": "number"},
+    }, []),
+    ("vcarve_update_toolpath", t_update_toolpath, "Change settings of an existing toolpath by index (depth, side, tool, tabs, order...). tabs=null removes tabs.", {
+        "index": {"type": "integer"}, "name": {"type": "string"}, "layer": {"type": "string"},
+        "side": {"type": "string", "enum": ["outside", "inside", "on"]}, "cut_depth": {"type": "number"},
+        "start_depth": {"type": "number"}, "allowance": {"type": "number"}, "tool": {}, "tabs": {},
+        "direction": {"type": "string"}, "strategy": {"type": "string"}, "raster_angle": {"type": "number"},
+        "ramp": {"type": "number"}, "peck": {"type": "number"}, "order": {"type": "integer", "description": "New position in cut order"},
+    }, ["index"]),
     ("vcarve_set_output", t_set_output, "Change the post-processor or output file paths.", {
         "post": {"type": "string"}, "gcode_file": {"type": "string"}, "crv_file": {"type": "string"},
         "separate_files": {"type": "boolean", "description": "One gcode file per toolpath (for tool changes)"},
@@ -732,9 +844,16 @@ TOOLS = [
     ("vcarve_get_report", t_get_report, "Read what the gadget did the last time it ran, and list output files.", {}, []),
     ("vcarve_list_posts", t_list_posts, "List installed VCarve post-processors.", {"filter": {"type": "string"}}, []),
     ("vcarve_list_tools", t_list_tools, "Show the built-in tool library with feeds and speeds.", {}, []),
+    ("vcarve_live_mode", t_live_mode, "Turn live mode on/off. When on, every design edit is pushed to VCarve immediately; the user keeps Gadgets > Claude Bridge > Claude Live open and watches the job rebuild.", {
+        "enabled": {"type": "boolean", "default": True},
+    }, []),
     ("vcarve_install_gadget", t_install_gadget, "Copy the Claude Bridge gadget into every Vectric install on this computer.", {}, []),
 ]
 TOOL_MAP = {t[0]: t for t in TOOLS}
+MUTATING = {"vcarve_new_project", "vcarve_add_rectangle", "vcarve_add_circle", "vcarve_add_polyline",
+            "vcarve_import_dxf", "vcarve_add_profile_toolpath", "vcarve_add_pocket_toolpath",
+            "vcarve_add_drill_toolpath", "vcarve_remove_item", "vcarve_set_output", "vcarve_move_item",
+            "vcarve_update_toolpath"}
 
 
 # --------------------------------------------------------------------------- MCP stdio
@@ -753,7 +872,8 @@ def handle(req):
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": ("Design VCarve Pro jobs without touching the screen. Build a draft with vcarve_new_project and the add_* tools, "
                                  "check it with vcarve_get_project / vcarve_preview, then vcarve_queue_job. The user runs Gadgets > Claude Bridge in VCarve "
-                                 "(one click) to build it; read the result with vcarve_get_report. Feeds and speeds are conservative defaults: tell the user to check them.")}
+                                 "(one click) to build it; read the result with vcarve_get_report. For live editing call vcarve_live_mode: the user keeps "
+                                 "Gadgets > Claude Bridge > Claude Live open and every edit rebuilds the job in VCarve. Feeds and speeds are conservative defaults: tell the user to check them.")}
     if method == "ping":
         return {}
     if method == "tools/list":
@@ -770,6 +890,8 @@ def handle(req):
             return {"content": [{"type": "text", "text": f"Unknown tool {name}"}], "isError": True}
         try:
             text = TOOL_MAP[name][1](args)
+            if name in MUTATING and live_enabled():
+                text += live_publish()
             return {"content": [{"type": "text", "text": text}]}
         except ToolError as e:
             return {"content": [{"type": "text", "text": str(e)}], "isError": True}

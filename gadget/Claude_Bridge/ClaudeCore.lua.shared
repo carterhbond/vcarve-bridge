@@ -1,7 +1,6 @@
--- VECTRIC LUA SCRIPT
 --[[ =============================================================
 |
-|  Claude Bridge
+|  Claude Bridge - shared core (loaded by 1.Claude_Bridge.lua and 2.Claude_Live.lua)
 |
 |  Builds a complete VCarve job from a spec file written by the
 |  "vcarve" MCP server (Claude plugin):
@@ -24,6 +23,11 @@ local REPORT_FILE = BRIDGE_DIR .. "\\report.txt"
 
 local report_lines = {}
 local had_error = false
+
+local function reset_report()
+   report_lines = {}
+   had_error = false
+end
 
 local function log(msg)
    report_lines[#report_lines + 1] = tostring(msg)
@@ -414,43 +418,80 @@ local function save_crv(spec)
 end
 
 ------------------------------------------------------------------
--- main
+-- spec loading and whole-job builds
 ------------------------------------------------------------------
-local function load_spec(path)
-   if dofile then
-      local ok, res = pcall(dofile, path)
-      if ok then return true, res end
-   end
+local function read_text(path)
    local f = io.open(path, "r")
-   if not f then return false, "file not found" end
+   if not f then return nil end
    local text = f:read("*a")
    f:close()
+   return text
+end
+
+local function spec_from_text(text)
    local loader = loadstring or load
    local chunk, e = loader(text)
    if not chunk then return false, e end
    return pcall(chunk)
 end
 
-function main(script_path)
-   local ok_load, spec = load_spec(SPEC_FILE)
-   if not ok_load or type(spec) ~= "table" then
-      log("Could not read " .. SPEC_FILE .. ": " .. tostring(spec))
-      write_report("ERROR")
-      MessageBox("Claude Bridge: no job file found.\n\nAsk Claude to queue a job, then run this gadget again.\n\n" .. SPEC_FILE)
-      return false
+-- layers named in a spec (vectors and DXF groups)
+local function spec_layers(spec)
+   local names, seen = {}, {}
+   for _, v in ipairs(spec.vectors or {}) do
+      local n = v.layer or "Layer 1"
+      if not seen[n] then seen[n] = true names[#names + 1] = n end
    end
-   log("Spec: " .. tostring(spec.id) .. "  " .. tostring(spec.job and spec.job.name))
+   return names
+end
 
-   local job, ox, oy = create_job(spec)
-   if not job then
-      write_report("ERROR")
-      MessageBox("Claude Bridge: could not create the job.\n\nSee " .. REPORT_FILE)
-      return false
+local function same_stock(a, b)
+   if not a or not b then return false end
+   local ja, jb = a.job, b.job
+   return ja.width == jb.width and ja.height == jb.height and ja.thickness == jb.thickness
+      and ja.units == jb.units and (ja.xy_origin or "BLC") == (jb.xy_origin or "BLC")
+      and (ja.z_origin or "surface") == (jb.z_origin or "surface")
+end
+
+-- remove what an earlier build made, keeping the job itself
+local function clear_build(job, old_spec, new_spec)
+   pcall(function() ToolpathManager():DeleteAllToolpaths() end)
+   local names, seen = {}, {}
+   for _, sp in ipairs({ old_spec or {}, new_spec or {} }) do
+      for _, n in ipairs(spec_layers(sp)) do
+         if not seen[n] then seen[n] = true names[#names + 1] = n end
+      end
+      for _, d in ipairs(sp.dxf_imports or {}) do
+         local n = d.layer or "DXF"
+         if not seen[n] then seen[n] = true names[#names + 1] = n end
+      end
    end
+   local lm = job.LayerManager
+   for _, n in ipairs(names) do
+      pcall(function()
+         local layer = lm:GetLayerWithName(n)
+         if layer then lm:RemoveLayer(layer) end
+      end)
+   end
+end
 
+-- build vectors + toolpaths into the open job, save outputs
+-- opts: { reuse = bool (clear and rebuild in the open job), old_spec = table,
+--         save_crv = bool, save_gcode = bool }
+local function build_all(spec, opts)
+   opts = opts or {}
+   local job, ox, oy
+   if opts.reuse then
+      job = VectricJob()
+      ox, oy = origin_offset(spec.job.xy_origin, spec.job.width, spec.job.height)
+      clear_build(job, opts.old_spec, spec)
+      log("Rebuilt in the open job")
+   else
+      job, ox, oy = create_job(spec)
+      if not job then return nil end
+   end
    local in_mm = spec.job.units == "mm"
    local by_layer = build_vectors(job, spec, ox, oy)
-
    local ids, names = {}, {}
    for _, tp in ipairs(spec.toolpaths or {}) do
       local id = create_toolpath(job, spec, tp, by_layer, in_mm)
@@ -459,19 +500,25 @@ function main(script_path)
          names[#names + 1] = tp.name
       end
    end
-
-   if #ids > 0 then save_gcode(spec, ids, names) end
-   save_crv(spec)
-
+   if opts.save_gcode ~= false and #ids > 0 then save_gcode(spec, ids, names) end
+   if opts.save_crv then save_crv(spec) end
    pcall(function() job:Refresh2DView() end)
-
-   local status = had_error and "PARTIAL" or "OK"
-   write_report(status)
-   -- mark spec as consumed so it is not built twice by accident
-   os.rename(SPEC_FILE, BRIDGE_DIR .. "\\last_job.lua")
-
-   local summary = "Claude Bridge: " .. status .. "\n\n" .. table.concat(report_lines, "\n")
-   if #summary > 1500 then summary = string.sub(summary, 1, 1500) .. "\n..." end
-   MessageBox(summary)
-   return true
+   return job
 end
+
+CB = {
+   BRIDGE_DIR = BRIDGE_DIR,
+   SPEC_FILE = SPEC_FILE,
+   REPORT_FILE = REPORT_FILE,
+   log = log,
+   err = err,
+   reset_report = reset_report,
+   write_report = write_report,
+   report_text = function() return table.concat(report_lines, "\n") end,
+   had_error = function() return had_error end,
+   read_text = read_text,
+   spec_from_text = spec_from_text,
+   same_stock = same_stock,
+   build_all = build_all,
+   save_crv = save_crv,
+}
