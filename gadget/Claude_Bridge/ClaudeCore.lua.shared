@@ -349,19 +349,43 @@ end
 ------------------------------------------------------------------
 -- Output
 ------------------------------------------------------------------
-local function find_toolpath(manager, id)
-   local tp
-   pcall(function() tp = manager:Find(id) end)
-   if tp then return tp end
-   local ok = pcall(function()
-      local pos = manager:GetHeadPosition()
-      while pos ~= nil do
-         local t
-         t, pos = manager:GetNext(pos)
-         if t and tostring(t.Id) == tostring(id) then tp = t return end
+-- every toolpath in the job: VCarve 10.5 keeps them in a node tree
+local function all_toolpaths(manager)
+   local list = {}
+   pcall(function()
+      local function visit(node)
+         local tp = node:GetToolpath()
+         if tp then list[#list + 1] = tp end
+         if node:HasChildren() then
+            for i = 0, node:GetNumberOfChildren() - 1 do visit(node:GetChild(i)) end
+         end
       end
+      visit(manager:GetActiveSideNode())
    end)
-   return tp
+   if #list == 0 then
+      -- older versions: flat list
+      pcall(function()
+         local pos = manager:GetHeadPosition()
+         while pos ~= nil do
+            local t
+            t, pos = manager:GetNext(pos)
+            if t then list[#list + 1] = t end
+         end
+      end)
+   end
+   return list
+end
+
+local function find_toolpath(manager, id, name)
+   local list = all_toolpaths(manager)
+   local by_name
+   for _, t in ipairs(list) do
+      local ok, same = pcall(function() return tostring(t.Id) == tostring(id) end)
+      if ok and same then return t end
+      local okn, n = pcall(function() return t.Name end)
+      if okn and n == name then by_name = t end
+   end
+   return by_name
 end
 
 local function save_gcode(spec, ids, names)
@@ -378,9 +402,9 @@ local function save_gcode(spec, ids, names)
    local function save(list, file)
       local s = ToolpathSaver()
       local n = 0
-      for _, id in ipairs(list) do
-         local t = find_toolpath(manager, id)
-         if t then s:AddToolpath(t) n = n + 1 else err("Could not find toolpath id " .. tostring(id)) end
+      for _, item in ipairs(list) do
+         local t = find_toolpath(manager, item[1], item[2])
+         if t then s:AddToolpath(t) n = n + 1 else err("Could not find toolpath " .. tostring(item[2]) .. " (" .. tostring(item[1]) .. ")") end
       end
       if n == 0 then return end
       local ok, res = try("SaveToolpaths " .. file, function() return s:SaveToolpaths(post, file, false) end)
@@ -390,10 +414,12 @@ local function save_gcode(spec, ids, names)
    if out.separate_files then
       for i, id in ipairs(ids) do
          local file = string.gsub(out.gcode_file, "(%.%w+)$", "_" .. string.format("%02d", i) .. "_" .. string.gsub(names[i], "[^%w]+", "_") .. "%1")
-         save({ id }, file)
+         save({ { id, names[i] } }, file)
       end
    else
-      save(ids, out.gcode_file)
+      local list = {}
+      for i, id in ipairs(ids) do list[i] = { id, names[i] } end
+      save(list, out.gcode_file)
    end
 end
 

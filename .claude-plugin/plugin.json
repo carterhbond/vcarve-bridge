@@ -1,6 +1,6 @@
 {
   "name": "vcarve-bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Design Vectric VCarve Pro jobs (stock, vectors, profile/pocket/drill toolpaths, tabs, gcode) from Claude without taking over your screen. A one-click VCarve gadget builds the job.",
   "keywords": ["vcarve", "vectric", "cnc", "shapeoko", "gcode", "woodworking"]
 }

@@ -95,13 +95,29 @@ local TPM = {}
 function TPM:CreateProfilingToolpath(name, tool, d, r, l, pos, gs, prev, warn)
   assert(d.CutDepth and d.ProfileSide ~= nil, "profile data missing")
   assert(#g_job.Selection.items > 0, "nothing selected")
-  local id = "tp" .. (#g_toolpaths + 1)
-  g_toolpaths[#g_toolpaths + 1] = { Id = id, Name = name, sel = #g_job.Selection.items, tabs = d.UseTabs }
+  local id = setmetatable({ n = #g_toolpaths + 1 }, { __tostring = function(u) return "luaUUID: " .. u.n end })
+  -- the toolpath's own Id is a different userdata with the same text, like VCarve
+  local own = setmetatable({ n = #g_toolpaths + 1 }, { __tostring = function(u) return "luaUUID: " .. u.n end })
+  g_toolpaths[#g_toolpaths + 1] = { Id = own, Name = name, sel = #g_job.Selection.items, tabs = d.UseTabs }
   return id
 end
 function TPM:CreatePocketingToolpath(name) local id = "tp" .. (#g_toolpaths + 1) g_toolpaths[#g_toolpaths + 1] = { Id = id, Name = name } return id end
 function TPM:CreateDrillingToolpath(name) local id = "tp" .. (#g_toolpaths + 1) g_toolpaths[#g_toolpaths + 1] = { Id = id, Name = name } return id end
-function TPM:Find(id) for _, t in ipairs(g_toolpaths) do if t.Id == id then return t end end end
+-- VCarve 10.5: no Find(); toolpaths live in a node tree, ids are luaUUID userdata
+function TPM:GetActiveSideNode()
+  local root = { kids = {} }
+  for _, t in ipairs(g_toolpaths) do
+    local n = { tp = t }
+    function n:GetToolpath() return self.tp end
+    function n:HasChildren() return false end
+    table.insert(root.kids, n)
+  end
+  function root:GetToolpath() return nil end
+  function root:HasChildren() return #self.kids > 0 end
+  function root:GetNumberOfChildren() return #self.kids end
+  function root:GetChild(i) return self.kids[i + 1] end
+  return root
+end
 function TPM:DeleteAllToolpaths() g_toolpaths = {} end
 ToolpathManager = function() return obj(TPM) end
 local Saver = {}
@@ -174,7 +190,9 @@ def run(lua_version, bridge):
     g.OnLuaButton_Poll(dlg)
     print("  live sync 3:", dlg.labels["Status"], "| force closed:", g.g_force_closed)
     assert g.g_jobs_created == 2 and g.g_force_closed == 1
-    print("  live report:", (bd / "report.txt").read_text().splitlines()[0])
+    rep = (bd / "report.txt").read_text()
+    print("  live report:", rep.splitlines()[0])
+    assert "Saved gcode" in rep and "ERROR" not in rep, rep
 
 
 if __name__ == "__main__":

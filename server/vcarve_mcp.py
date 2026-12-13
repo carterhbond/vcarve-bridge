@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 
 SERVER_NAME = "vcarve"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.2.1"
 PROTOCOL_VERSION = "2025-06-18"
 
 BRIDGE_DIR = Path(os.environ.get("VCARVE_BRIDGE_DIR") or (Path.home() / "Documents" / "VCarve Claude Bridge"))
@@ -103,7 +103,7 @@ def live_publish():
     if errors:
         return "\nLive: NOT pushed to VCarve (fix first):\n- " + "\n- ".join(errors)
     write_spec(d)
-    msg = f"\nLive: pushed revision {d['revision']} to VCarve."
+    msg = f"\nLive: pushed revision {d.get('revision', 1)} to VCarve."
     if warnings:
         msg += "\nWarnings:\n- " + "\n- ".join(warnings)
     return msg
